@@ -33,6 +33,69 @@ void operator delete[](void* pointer, std::size_t) noexcept { ::operator delete(
 int runTests() {
     using namespace studiosp;
     {
+        model::PadData drum; drum.audioData.setSize(1, 2048); drum.audioData.writable().clear();
+        drum.audioData.setSample(0, 100, 0.5f); drum.endSample = drum.loopEndSample = 2048;
+        drum.fadeInMs = drum.fadeOutMs = 0;
+        audio::PadSamplerVoice voice; juce::AudioBuffer<float> frames(2, 512);
+        frames.clear(); voice.trigger(drum, 1, 48000); voice.renderNextBlock(frames, 0, 512);
+        const float firstHit = frames.getSample(0, 100);
+        frames.clear(); voice.trigger(drum, 1, 48000); voice.renderNextBlock(frames, 0, 512);
+        require(std::abs(frames.getSample(0, 100) - firstHit) < 1e-6f,
+                "Retriggering a pad after its sound decays must preserve the drum attack level");
+        drum.audioData.setSize(1, 8192); drum.audioData.writable().clear();
+        drum.audioData.setSample(0, 100, 0.5f); drum.endSample = drum.loopEndSample = 8192;
+        audio::AudioEngine pattern; pattern.prepareToPlay(48000, 512); pattern.replacePad(0, drum, false);
+        pattern.sequencer.setBpm(240);
+        for (int step = 0; step < 16; ++step) pattern.sequencer.setStep(0, 0, step, true);
+        pattern.sequencer.start(); juce::MidiBuffer notes; int hits = 0;
+        for (int start = 0; start < 12800; start += 512) {
+            pattern.processBlock(frames, notes);
+            for (int i = 0; i < 512; ++i) if ((start + i) % 3000 == 100) {
+                require(std::abs(frames.getSample(0, i) - 0.4f) < 1e-6f,
+                        "Every sequenced drum hit must retain its attack level across silent sample tails");
+                ++hits;
+            }
+        }
+        require(hits == 5, "Pattern volume regression must check multiple successive hits");
+    }
+    {
+        StudioSPProcessor capture; capture.prepareToPlay(48000, 256);
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor>(capture.createEditor());
+        auto* sampler = dynamic_cast<ui::MainComponent*>(editor.get());
+        require(sampler != nullptr, "Capture regression needs the sampler editor");
+        model::PadData tone; tone.audioData.setSize(1, 2048);
+        for (int i = 0; i < 2048; ++i) tone.audioData.setSample(0, i, 0.25f);
+        tone.endSample = tone.loopEndSample = 2048; tone.fadeInMs = tone.fadeOutMs = 0;
+        capture.engine.replacePad(0, tone, false);
+        require(capture.engine.startResampling(5), "Internal capture must arm");
+        sampler->press(0);
+        juce::AudioBuffer<float> frames(2, 256); juce::MidiBuffer notes;
+        capture.processBlock(frames, notes);
+        require(sampler->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)), "Space must handle STOP ALL");
+        capture.processBlock(frames, notes);
+        require(capture.engine.isCaptureReady() && !capture.engine.recording.load(),
+                "Space must finalize internal recording just like STOP");
+        require(capture.engine.finishResampling() && capture.engine.getPad(5).hasSample(),
+                "Stopping with Space must leave a saved recording in the destination pad");
+        require(capture.engine.startResampling(6), "Capture lock regression must arm");
+        sampler->press(0); capture.processBlock(frames, notes); capture.engine.requestStopResampling();
+        std::binary_semaphore callbackEntered{0}, callbackFinished{0};
+        std::thread callback([&] {
+            const juce::ScopedLock guard(capture.getCallbackLock());
+            callbackEntered.release(); callbackFinished.acquire();
+        });
+        callbackEntered.acquire(); capture.acknowledgeCaptureStop();
+        const bool deferred = capture.engine.isCaptureStopping() && !capture.engine.isCaptureReady();
+        callbackFinished.release(); callback.join();
+        require(deferred, "Capture finalization must defer while the DAW audio callback owns its lock");
+        capture.acknowledgeCaptureStop();
+        require(capture.engine.finishResampling(), "Capture must finalize between callbacks without another audio block");
+        juce::MemoryBlock saved; capture.getStateInformation(saved); StudioSPProcessor loaded;
+        require(loaded.restoreState(saved.getData(), static_cast<int>(saved.getSize()))
+                && loaded.engine.getPad(5).audioData.getSample(0, 100) == 0.2f,
+                "Internal recording must survive a project save and reload");
+    }
+    {
         juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_VST3);
         StudioSPProcessor plugin;
         juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
@@ -1012,6 +1075,22 @@ int runTests() {
             confirmation->exitModalState(1); stage = 3;
         } else if (stage == 3 && editor->isEnabled() && !engine.getPad(0).hasSample()) {
             require(!engine.history(false), "Confirmed New Project must remove old undo history");
+            auto* sampler = dynamic_cast<ui::MainComponent*>(editor.get());
+            require(sampler != nullptr, "Stopped-host capture needs the sampler editor");
+            for (int i = 0; i < 8; ++i) processor.processBlock(output, midi); // Drain the preceding New Project release.
+            engine.replacePad(0, sustained, false);
+            auto* resample = findButton(*editor, "RESAMPLE");
+            require(resample != nullptr, "Editor must expose RESAMPLE");
+            resample->onClick(); sampler->press(6); sampler->release(6);
+            sampler->press(0); processor.processBlock(output, midi);
+            resample->onClick(); stage = 4; // The host stops processing here.
+        } else if (stage == 4 && !engine.hasCapture()
+                   && dynamic_cast<ui::MainComponent*>(editor.get())->selected == 6) {
+            auto* sampler = dynamic_cast<ui::MainComponent*>(editor.get());
+            require(engine.getPad(6).hasSample() && sampler->selected == 6,
+                    "FINISH REC must save and select its destination without further DAW audio callbacks");
+            require(std::abs(engine.getPad(6).audioData.getSample(0, 4) - 0.2f) < 1e-6f,
+                    "Stopped-host finalization must preserve the internal mix");
             uiCheck.stopTimer(); juce::MessageManager::getInstance()->stopDispatchLoop();
         }
     };

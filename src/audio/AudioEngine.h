@@ -320,7 +320,10 @@ public:
     }
     bool isCaptureReady() const { return captureState.load() == CaptureState::ready; }
     bool isCaptureStopping() const { return captureState.load() == CaptureState::stopRequested; }
-    bool finishResampling() {
+    // The caller must exclude processBlock (JUCE processor callback lock).
+    // Hosts may stop calling processBlock while a capture stop is pending.
+    void acknowledgeCaptureStopWhileAudioStopped() { acknowledgeCaptureStop(); }
+    bool finishResampling(int* savedDestination = nullptr) {
         const juce::ScopedLock guard(mutex);
         if (!isCaptureReady()) return false;
         if (target < 0 || recordedSamples.load() == 0) { target = -1; captureState = CaptureState::idle; return false; }
@@ -328,6 +331,7 @@ public:
         data.audioData.setSize(2, recordedSamples.load());
         for (int ch = 0; ch < 2; ++ch) data.audioData.copyFrom(ch, 0, capture, ch, 0, recordedSamples.load());
         data.endSample = data.loopEndSample = recordedSamples.load(); replacePad(target.load(), std::move(data));
+        if (savedDestination) *savedDestination = target.load();
         target = -1; captureState = CaptureState::idle; return true;
     }
     bool hasCapture() const { return target >= 0; }

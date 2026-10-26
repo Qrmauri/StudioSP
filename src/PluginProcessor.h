@@ -11,6 +11,10 @@ public:
         engine.prepareToPlay(rate, block);
     }
     void releaseResources() override {}
+    void acknowledgeCaptureStop() {
+        const juce::ScopedTryLock captureStopGuard(getCallbackLock());
+        if (captureStopGuard.isLocked()) engine.acknowledgeCaptureStopWhileAudioStopped();
+    }
     bool isBusesLayoutSupported(const BusesLayout& layout) const override {
         const auto input = layout.getMainInputChannelSet();
         return layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo()

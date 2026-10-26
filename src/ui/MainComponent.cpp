@@ -425,7 +425,7 @@ void MainComponent::exportPatternMidi(audio::PatternSequencer::State state, int 
 }
 bool MainComponent::keyPressed(const juce::KeyPress& key) {
     if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) return false;
-    if (key.getKeyCode() == juce::KeyPress::spaceKey) { ++previewRequest; engine.stopPreview(); engine.panic(); return true; }
+    if (key.getKeyCode() == juce::KeyPress::spaceKey) { stopButton.onClick(); return true; }
     if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z') { engine.history(key.getModifiers().isShiftDown()); refreshSelection(); return true; }
     return keyStateChanged(true);
 }
@@ -445,13 +445,17 @@ void MainComponent::timerCallback() {
         holder->getMuteInputValue().setValue(false); inputEnabled = true;
     }
     engine.collectRetired();
+    if (engine.isCaptureStopping()) processor.acknowledgeCaptureStop();
     if (engine.hasCapture() && engine.isCaptureReady() && !finishingCapture) {
         finishingCapture = true;
         fileJobs.addJob([this, safe = juce::Component::SafePointer<MainComponent>(this)] {
-            const bool saved = engine.finishResampling();
-            juce::MessageManager::callAsync([safe, saved] {
-                if (!safe) return; safe->finishingCapture = false; safe->refreshSelection();
-                safe->status.setText(saved ? "Captura guardada en el pad. UNDO recupera el sample anterior." : "Captura vacia o cancelada.", juce::dontSendNotification);
+            int destination = -1;
+            const bool saved = engine.finishResampling(&destination);
+            juce::MessageManager::callAsync([safe, saved, destination] {
+                if (!safe) return; safe->finishingCapture = false;
+                if (saved) safe->selected = destination;
+                safe->refreshSelection();
+                safe->status.setText(saved ? "Captura guardada en el pad " + juce::String(destination + 1) + ". Usa SAVE para conservarla en el proyecto. UNDO disponible." : "Captura vacia o cancelada.", juce::dontSendNotification);
             });
         });
     }

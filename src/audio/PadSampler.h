@@ -14,6 +14,8 @@ public:
     void trigger(const model::PadData& pad, float velocity, double outputRate, bool fadeAttack = false) {
         if (!pad.hasSample()) { stopSmooth(); return; }
         if (playing && data && data->mode == model::PlaybackMode::Loop && pad.mode == model::PlaybackMode::Loop) { stopSmooth(); return; }
+        // A long silent sample tail must not fade down the next drum attack.
+        if (silentFrames >= static_cast<int>(std::ceil(outputRate * transitionMs / 1000.0))) stop();
         const bool transition = active();
         if (transition) retireCurrent();
         data = &pad; position = static_cast<double>(std::clamp<int64_t>(pad.startSample, 0, pad.audioData.getNumSamples()));
@@ -29,7 +31,7 @@ public:
             else { releasing = true; releaseStep = 1.0f / std::max(1.0f, static_cast<float>(outputSampleRate * data->fadeOutMs / 1000.0)); }
         }
     }
-    void stop() { playing = false; data = nullptr; tail = {}; transitionLeft = 0; transitionPending = false; correction.fill(0); lastOutput.fill(0); }
+    void stop() { playing = false; data = nullptr; tail = {}; transitionLeft = 0; transitionPending = false; correction.fill(0); lastOutput.fill(0); silentFrames = 0; }
     void stopSmooth() {
         if (!playing) return;
         retireCurrent(); playing = false; data = nullptr; beginTransition();
@@ -67,6 +69,8 @@ public:
                 lastOutput[ch] = frame[ch] + correction[ch] * mix;
                 output.addSample(ch, start + i, lastOutput[ch]);
             }
+            silentFrames = std::abs(lastOutput[0]) <= 1e-7f && std::abs(lastOutput[1]) <= 1e-7f
+                ? std::min(silentFrames + 1, 1024) : 0;
             if (transitionLeft > 0 && --transitionLeft == 0) { tail = {}; correction.fill(0); }
         }
     }
@@ -80,6 +84,7 @@ private:
     } tail;
     std::array<float, 2> lastOutput{}, correction{};
     int transitionLeft = 0, transitionLength = 1;
+    int silentFrames = 0;
     bool transitionPending = false;
     void retireCurrent() {
         tail = {data, position, ratio, level, releaseLevel, releaseStep, releasing, looped, lastOutput};

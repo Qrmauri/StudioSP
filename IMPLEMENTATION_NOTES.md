@@ -1,5 +1,13 @@
 # StudioSP: transiciones, time-stretch, chop y robustez
 
+## Captura interna y nivel de ataques de bateria
+
+- Espacio usa la misma parada que STOP y solicita finalizar la captura. El editor selecciona el destino real al completar el guardado y muestra su numero.
+- Al finalizar, el procesador intenta adquirir sin espera el callback lock de JUCE para reconocer la parada entre callbacks. Esto permite guardar cuando el DAW suspende el procesamiento; el bloqueo se libera antes de copiar audio o publicar el pad en el worker. No puede recuperar audio que el host no proceso.
+- Una voz con al menos 3 ms de salida en silencio (umbral absoluto 1e-7) descarta su cola al redispararse. Antes, el crossfade de una cola silenciosa atenuaba innecesariamente el nuevo ataque. Las transiciones de colas audibles se conservan.
+- Regresiones: nivel del ataque en disparos repetidos y cinco pasos consecutivos, Espacio durante captura, FINISH REC sin callbacks posteriores, seleccion de destino y persistencia del audio al guardar/restaurar un proyecto.
+- Verificacion: Windows/Release compilo Standalone, VST3 y pruebas. CTest 1/1 correcto (5,29 s), incluida exclusion de la finalizacion mientras el callback de audio tiene su bloqueo. No se verifico la reproduccion dentro de un DAW real.
+
 ## Logo StudioSP
 
 - Nuevo lockup horizontal transparente: emblema de cuatro pads con pulso de audio y wordmark STUDIO SP blanco/lima. Archivo final `assets/branding/StudioSPLogo.png`; prompts de generacion/refinado y procedencia ImageGen en `assets/branding/README.md`.
