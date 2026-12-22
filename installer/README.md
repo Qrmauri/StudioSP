@@ -7,7 +7,7 @@ Generar y probar desde la raiz del proyecto:
 ./scripts/test-installer.ps1
 ```
 
-Salida: `build/dist/StudioSP-0.3.0-Setup-x64.exe` y su archivo `.sha256`.
+Salida: `build/dist/StudioSP-0.5.0-Setup-x64.exe` y su archivo `.sha256`.
 La version se lee de CMakeLists.txt. `-SkipBuild` reutiliza los binarios Release
 ya compilados/verificados; la opcion normal primero compila y ejecuta CTest.
 

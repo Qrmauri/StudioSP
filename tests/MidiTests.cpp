@@ -64,17 +64,17 @@ void runMidiTests() {
     }
     {
         audio::PatternSequencer seq; seq.setSwing(50); seq.start(); seq.setRecording(true);
-        seq.process(8200, 48000, [](int, int) {}, [](int, unsigned, unsigned) {});
+        seq.process(8200, 48000, [](int, int) {}, [](int, uint64_t, uint64_t) {});
         seq.recordMidi(2, true, 100.0f / 127);
-        seq.process(300, 48000, [](int, int) {}, [](int, unsigned, unsigned) {}); seq.recordMidi(2, false);
+        seq.process(300, 48000, [](int, int) {}, [](int, uint64_t, uint64_t) {}); seq.recordMidi(2, false);
         bool duplicate = false;
-        seq.process(800, 48000, [](int, int) {}, [&](int, unsigned down, unsigned) { if (down & 4) duplicate = true; });
+        seq.process(800, 48000, [](int, int) {}, [&](int, uint64_t down, uint64_t) { if (down & 4) duplicate = true; });
         const auto state = seq.snapshot();
         require(state.rows[0][2] == 2 && audio::PatternSequencer::onsetTicks(state, 0, 2, 1) == 3600
             && audio::PatternSequencer::velocity(state.hits[0][2][1]) == 100 && !duplicate,
             "Quantize must choose the nearest swung step without a second monitored hit in the current cycle");
         int replays = 0;
-        seq.process(105001 - 9300, 48000, [](int, int) {}, [&](int offset, unsigned down, unsigned) {
+        seq.process(105001 - 9300, 48000, [](int, int) {}, [&](int offset, uint64_t down, uint64_t) {
             if (down & 4) { require(offset + 9300 == 105000 && std::abs(seq.eventVelocity(2) - 100.0f / 127) < 1e-6f,
                 "Next loop must replay the recorded hit at its quantized time and velocity"); ++replays; }
         });

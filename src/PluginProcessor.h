@@ -2,7 +2,17 @@
 #include "audio/AudioEngine.h"
 class StudioSPProcessor : public juce::AudioProcessor {
 public:
-    StudioSPProcessor() : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true).withOutput("Output", juce::AudioChannelSet::stereo(), true)) {}
+    static constexpr int numPads = studiosp::audio::AudioEngine::NUM_PADS;
+    StudioSPProcessor() : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true).withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+        savedFingerprint = engine.projectFingerprint();
+    }
+    // Which file the session belongs to, and whether it differs from what was saved.
+    juce::File getProjectFile() const { const juce::ScopedLock guard(engine.mutex); return projectFile; }
+    bool hasUnsavedChanges() const { const juce::ScopedLock guard(engine.mutex); return engine.projectFingerprint() != savedFingerprint; }
+    void markSaved(const juce::File& file, uint64_t fingerprint) {
+        const juce::ScopedLock guard(engine.mutex); projectFile = file; savedFingerprint = fingerprint;
+    }
+    void markUnsaved(const juce::File& file) { markSaved(file, 0); }
     studiosp::audio::AudioEngine engine;
     const juce::String getName() const override { return "StudioSP"; }
     void prepareToPlay(double rate, int block) override {
@@ -34,18 +44,27 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 5; }
+    double getTailLengthSeconds() const override { return engine.tailSeconds(); }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return "Default"; }
     void changeProgramName(int, const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock& destination) override {
-        std::array<studiosp::model::PadData, 16> saved;
+    void getStateInformation(juce::MemoryBlock& destination) override { writeState(destination, wrapperType == wrapperType_Standalone); }
+    // session: also remember the project file. Never written into shared .studiosp files.
+    void writeState(juce::MemoryBlock& destination, bool session) {
+        std::array<studiosp::model::PadData, numPads> saved;
         { const juce::ScopedLock guard(engine.mutex); saved = engine.pads; }
-        juce::ValueTree root("StudioSP"); root.setProperty("version", 1, nullptr);
+        juce::ValueTree root("StudioSP"); root.setProperty("version", 2, nullptr);
+        if (session) {
+            root.setProperty("sessionFile", getProjectFile().getFullPathName(), nullptr);
+            root.setProperty("sessionUnsaved", hasUnsavedChanges(), nullptr);
+        }
+        root.setProperty("metronome", engine.metronome.load(), nullptr); root.setProperty("countIn", engine.countIn.load(), nullptr);
+        root.setProperty("metronomeLevel", engine.metronomeLevel.load(), nullptr);
         root.setProperty("gain", engine.gain.load(), nullptr); root.setProperty("cutoff", engine.cutoff.load(), nullptr);
         root.setProperty("drive", engine.drive.load(), nullptr); root.setProperty("delay", engine.delayMix.load(), nullptr);
+        root.setProperty("delayDivision", engine.delayDivision.load(), nullptr);
         const auto sequence = engine.sequencer.snapshot();
         juce::MemoryOutputStream patternData;
         patternData.writeInt(1); patternData.writeDouble(sequence.bpm); patternData.writeDouble(sequence.swing);
@@ -59,6 +78,12 @@ public:
             midiData.writeInt(static_cast<int>(hit.value)); midiData.writeShort(static_cast<short>(hit.duration));
         }
         root.setProperty("sequencerMidi", midiData.getMemoryBlock(), nullptr);
+        juce::MemoryOutputStream songData; songData.writeInt(1); songData.writeInt(sequence.song.length);
+        for (int i = 0; i < sequence.song.length; ++i) {
+            songData.writeByte(static_cast<char>(sequence.song.sections[i].pattern)); songData.writeByte(static_cast<char>(sequence.song.sections[i].repeats));
+        }
+        root.setProperty("song", songData.getMemoryBlock(), nullptr);
+        root.setProperty("songMode", sequence.songMode, nullptr); root.setProperty("songLoop", sequence.songLoop, nullptr);
         for (const auto& pad : saved) {
             juce::ValueTree child("Pad");
             child.setProperty("name", juce::String(pad.sampleName), nullptr); child.setProperty("rate", pad.sampleRate, nullptr);
@@ -80,20 +105,27 @@ public:
         juce::MemoryOutputStream stream(destination, false); root.writeToStream(stream);
     }
     void setStateInformation(const void* bytes, int size) override {
-        restoreState(bytes, size);
+        juce::ValueTree root;
+        if (!restoreState(bytes, size, &root)) return;
+        const juce::String path = root["sessionFile"].toString();
+        const auto file = juce::File::isAbsolutePath(path) ? juce::File(path) : juce::File{};
+        // Sessions left by 0.4 or older do not say whether they were saved: assume not, so NUEVO asks first.
+        if (root.getProperty("sessionUnsaved", wrapperType == wrapperType_Standalone)) markUnsaved(file); else markSaved(file, engine.projectFingerprint());
     }
-    bool restoreState(const void* bytes, int size) {
+    bool restoreState(const void* bytes, int size, juce::ValueTree* parsed = nullptr) {
         if (size <= 0 || bytes == nullptr) return false;
         auto root = juce::ValueTree::readFromData(bytes, static_cast<size_t>(size));
-        if (!root.hasType("StudioSP") || static_cast<int>(root["version"]) != 1 || root.getNumChildren() != 16) return false;
+        // Version 1 (up to 0.4) has 16 pads: they become bank 1.
+        const int version = root["version"], storedPads = root.getNumChildren();
+        if (!root.hasType("StudioSP") || !((version == 1 && storedPads == 16) || (version == 2 && storedPads == numPads))) return false;
         studiosp::audio::PatternSequencer::State sequence;
         sequence.quantize = root.getProperty("sequencerQuantize", true);
         if (root.hasProperty("sequencerMidi")) {
             const auto property = root["sequencerMidi"]; const auto* block = property.getBinaryData();
-            if (!block || block->getSize() != 6148) return false;
+            if (!block || block->getSize() != 4 + static_cast<size_t>(storedPads) * 4 * 16 * 6) return false;
             juce::MemoryInputStream stream(*block, false);
             if (stream.readInt() != 1) return false;
-            for (auto& pattern : sequence.hits) for (auto& pad : pattern) for (auto& hit : pad) {
+            for (auto& pattern : sequence.hits) for (int index = 0; index < storedPads; ++index) for (auto& hit : pattern[index]) {
                 hit.value = static_cast<uint32_t>(stream.readInt()); hit.duration = static_cast<uint16_t>(stream.readShort());
                 const int offset = static_cast<int16_t>((hit.value >> 7) & 0xffffu);
                 if ((hit.value & 0xff000000u) != 0 || hit.duration > studiosp::audio::PatternSequencer::cycleTicks
@@ -102,17 +134,32 @@ public:
         }
         if (root.hasProperty("sequencer")) {
             const auto property = root["sequencer"]; const auto* block = property.getBinaryData();
-            if (!block || block->getSize() != 152) return false;
+            if (!block || block->getSize() != 24 + static_cast<size_t>(storedPads) * 4 * 2) return false;
             juce::MemoryInputStream stream(*block, false);
             if (stream.readInt() != 1) return false;
             sequence.bpm = stream.readDouble(); sequence.swing = stream.readDouble(); sequence.pattern = stream.readInt();
             if (!std::isfinite(sequence.bpm) || sequence.bpm < 40 || sequence.bpm > 240
                 || !std::isfinite(sequence.swing) || sequence.swing < 0 || sequence.swing > 75
                 || sequence.pattern < 0 || sequence.pattern > 3) return false;
-            for (auto& pattern : sequence.rows) for (auto& row : pattern) row = static_cast<uint16_t>(stream.readShort());
+            for (auto& pattern : sequence.rows) for (int index = 0; index < storedPads; ++index) pattern[index] = static_cast<uint16_t>(stream.readShort());
         }
-        std::array<studiosp::model::PadData, 16> loaded;
-        for (int index = 0; index < 16; ++index) {
+        if (root.hasProperty("song")) {
+            const auto property = root["song"]; const auto* block = property.getBinaryData();
+            if (!block || block->getSize() < 8) return false;
+            juce::MemoryInputStream stream(*block, false); const int format = stream.readInt(), length = stream.readInt();
+            if (format != 1 || length < 0 || length > studiosp::audio::PatternSequencer::maxSections
+                || block->getSize() != 8 + static_cast<size_t>(length) * 2) return false;
+            sequence.song.length = length;
+            for (int i = 0; i < length; ++i) {
+                const int pattern = stream.readByte(), repeats = stream.readByte();
+                if (pattern < 0 || pattern > 3 || repeats < 1 || repeats > studiosp::audio::PatternSequencer::maxRepeats) return false;
+                sequence.song.sections[i] = {static_cast<uint8_t>(pattern), static_cast<uint8_t>(repeats)};
+            }
+        }
+        sequence.songMode = root.getProperty("songMode", false); sequence.songLoop = root.getProperty("songLoop", false);
+        const float clickLevel = root.getProperty("metronomeLevel", 0.5f); if (!std::isfinite(clickLevel)) return false;
+        std::array<studiosp::model::PadData, numPads> loaded;
+        for (int index = 0; index < storedPads; ++index) {
             const auto child = root.getChild(index); const auto audioProperty = child["audio"];
             const auto* block = audioProperty.getBinaryData();
             if (!child.hasType("Pad") || !block || block->getSize() < 8) return false;
@@ -152,15 +199,22 @@ public:
         if (!std::isfinite(gain) || !std::isfinite(cutoff) || !std::isfinite(drive) || !std::isfinite(delay)) return false;
         const juce::ScopedLock guard(engine.mutex);
         engine.cancelResampling();
-        for (int i = 0; i < 16; ++i) engine.replacePad(i, std::move(loaded[i]), false);
+        for (int i = 0; i < numPads; ++i) engine.replacePad(i, std::move(loaded[i]), false);
         engine.resetHistory(); engine.clearRecentAudio(); engine.panic();
         engine.sequencer.apply(sequence);
         engine.sequencer.setHostSync(static_cast<bool>(root.getProperty("sequencerHostSync", false)));
         clockInitialised = true;
         engine.gain = juce::jlimit(0.0f, 1.5f, gain); engine.cutoff = juce::jlimit(40.0f, 20000.0f, cutoff);
         engine.drive = juce::jlimit(0.0f, 1.0f, drive); engine.delayMix = juce::jlimit(0.0f, 1.0f, delay);
+        // Projects from before 0.4 have no division: keep their fixed 375 ms.
+        engine.delayDivision = juce::jlimit(0, 4, static_cast<int>(root.getProperty("delayDivision", 0)));
+        engine.metronome = static_cast<bool>(root.getProperty("metronome", false)); engine.countIn = static_cast<bool>(root.getProperty("countIn", false));
+        engine.metronomeLevel = juce::jlimit(0.0f, 1.0f, clickLevel);
+        if (parsed) *parsed = root;
         return true;
     }
 private:
+    juce::File projectFile;
+    uint64_t savedFingerprint = 0;
     std::atomic<bool> clockInitialised{false};
 };

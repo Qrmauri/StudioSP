@@ -13,7 +13,7 @@ inline juce::MidiFile makePatternMidi(const PatternSequencer::State& state, int 
     track.addEvent(juce::MidiMessage::tempoMetaEvent(juce::jlimit(1, 0xffffff, juce::roundToInt(60000000.0 / tempo))));
     track.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4));
     track.addEvent(juce::MidiMessage::textMetaEvent(3, "StudioSP Pattern " + juce::String::charToString(static_cast<juce::juce_wchar>('A' + pattern))));
-    for (int pad = 0; pad < 16; ++pad) for (int step = 0; step < 16; ++step) if (state.rows[pattern][pad] & (1u << step)) {
+    for (int pad = 0; pad < PatternSequencer::numPads; ++pad) for (int step = 0; step < 16; ++step) if (state.rows[pattern][pad] & (1u << step)) {
         const int start = PatternSequencer::onsetTicks(state, pattern, pad, step);
         const int end = std::min(PatternSequencer::cycleTicks, start + PatternSequencer::lengthTicks(state, pattern, pad, step));
         auto on = juce::MidiMessage::noteOn(10, 36 + pad, static_cast<juce::uint8>(PatternSequencer::velocity(state.hits[pattern][pad][step])));

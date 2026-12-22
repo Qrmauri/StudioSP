@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(StudioSP VERSION 0.3.0 LANGUAGES C CXX)
+project(StudioSP VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
@@ -41,13 +41,19 @@ juce_add_binary_data(StudioSPBrand NAMESPACE StudioSPBrand HEADER_NAME StudioSPB
 set_target_properties(StudioSPBrand PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(StudioSP PRIVATE StudioSPBrand)
 target_include_directories(StudioSP PRIVATE src)
+if(MSVC)
+    target_compile_options(StudioSP PUBLIC $<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>)
+endif()
 target_compile_definitions(StudioSP PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(StudioSP PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC StudioSPStretch
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(StudioSPTests tests/DspTests.cpp tests/MidiTests.cpp)
+    add_executable(StudioSPTests tests/DspTests.cpp tests/MidiTests.cpp tests/V04Tests.cpp tests/V05Tests.cpp)
+    if(MSVC) # The test functions keep many complete engines on the stack.
+        target_link_options(StudioSPTests PRIVATE /STACK:16777216)
+    endif()
     target_include_directories(StudioSPTests PRIVATE src)
     target_link_libraries(StudioSPTests PRIVATE StudioSP juce::juce_audio_basics juce::juce_recommended_config_flags)
     add_test(NAME StudioSP.DSP COMMAND StudioSPTests)
