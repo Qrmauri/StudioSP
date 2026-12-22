@@ -1,6 +1,7 @@
 #pragma once
 #include "WaveformComponent.h"
 #include "audio/PadVariations.h"
+#include "audio/AudioEngine.h"
 
 namespace studiosp::ui {
 // Drafts live only in this review panel. Nothing reaches a pad until Save is confirmed.
@@ -22,7 +23,7 @@ public:
         for (auto* toggle : {&pitch, &trim, &fades}) toggle->setToggleState(true, juce::dontSendNotification);
         addAndMakeVisible(amount); amount.setRange(0, 100, 1); amount.setValue(50);
         amount.setSliderStyle(juce::Slider::LinearHorizontal); amount.setTextBoxStyle(juce::Slider::TextBoxRight, false, 68, 24);
-        amount.setTextValueSuffix(" %"); amount.setTooltip("Intensidad de los cambios; desmarca un parametro para conservarlo.");
+        amount.setTextValueSuffix(" %"); amount.setTooltip(es("Intensidad de los cambios; desmarca un parámetro para conservarlo."));
         addAndMakeVisible(waveform);
         waveform.onTrim = [this](int64_t first, int64_t last) {
             draft.startSample = draft.loopStartSample = first; draft.endSample = draft.loopEndSample = last; syncTrim();
@@ -49,18 +50,19 @@ public:
     std::function<void(model::PadData)> onPreview;
     std::function<void(model::PadData, int, bool)> onSave;
     std::function<void()> onStop, onClose;
+    void setPreferredBank(int bank) { preferred = bank * 16; } // Empty pads of the visible bank come first.
 
-    void showVariations(model::PadData source, int sourcePad, const std::array<model::PadData, 16>& pads) {
+    void showVariations(model::PadData source, int sourcePad, const std::array<model::PadData, audio::AudioEngine::NUM_PADS>& pads) {
         variationMode = true; original = std::move(source); candidates = {};
         fillDestinations(pads, sourcePad); choose(original); setBusy(false);
         for (auto& button : variants) button.setEnabled(false);
-        setMessage("El original se conserva. Elige que cambiar y pulsa GENERAR 4.");
+        setMessage(es("El original se conserva. Elige qué cambiar y pulsa GENERAR 4."));
         setVisible(true); resized();
     }
-    void showRescue(model::PadData rescued, const std::array<model::PadData, 16>& pads) {
+    void showRescue(model::PadData rescued, const std::array<model::PadData, audio::AudioEngine::NUM_PADS>& pads) {
         variationMode = false; original = std::move(rescued); candidates = {};
         fillDestinations(pads, -1); choose(original); setBusy(false);
-        setMessage("Ultimos " + juce::String(original.audioData.getNumSamples() / original.sampleRate, 1)
+        setMessage(es("Últimos ") + juce::String(original.audioData.getNumSamples() / original.sampleRate, 1)
                    + " s. Ajusta IN/OUT y escucha antes de guardar.");
         setVisible(true); resized();
     }
@@ -96,13 +98,14 @@ public:
     void paint(juce::Graphics& g) override {
         g.fillAll(juce::Colour(0xff1c2225));
         g.setColour(juce::Colour(0xffbcf468)); g.drawRect(getLocalBounds(), 2); g.setFont(22);
-        g.drawText(variationMode ? "VARIACIONES / " + juce::String(original.sampleName) : "RESCATAR IMPROVISACION",
+        g.drawText(variationMode ? "VARIACIONES / " + juce::String(original.sampleName) : es("RESCATAR IMPROVISACIÓN"),
                    22, 14, getWidth() - 44, 30, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff8d9a9d)); g.setFont(13);
-        g.drawText("IN/OUT: arrastra los marcadores o usa las barras. Un pad ocupado requiere confirmacion.",
+        g.drawText(es("IN/OUT: arrastra los marcadores o usa las barras. Un pad ocupado requiere confirmación."),
                    22, 592, getWidth() - 44, 24, juce::Justification::centredLeft);
     }
 private:
+    int preferred = 0;
     bool variationMode = true, busy = false;
     model::PadData original, draft;
     std::array<model::PadData, 4> candidates;
@@ -137,12 +140,12 @@ private:
         draft.loopStartSample = draft.startSample; draft.loopEndSample = draft.endSample;
         waveform.setPad(draft); syncTrim();
     }
-    void fillDestinations(const std::array<model::PadData, 16>& pads, int exclude) {
+    void fillDestinations(const std::array<model::PadData, audio::AudioEngine::NUM_PADS>& pads, int exclude) {
         destination.clear(juce::dontSendNotification); int firstEmpty = 0;
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < audio::AudioEngine::NUM_PADS; ++i) {
             if (i == exclude) continue;
-            destination.addItem("Pad " + juce::String(i + 1) + (pads[i].hasSample() ? " / ocupado" : " / vacio"), i + 1);
-            if (!pads[i].hasSample() && firstEmpty == 0) firstEmpty = i + 1;
+            destination.addItem("Banco " + juce::String(i / 16 + 1) + " / Pad " + juce::String(i % 16 + 1) + (pads[i].hasSample() ? " / ocupado" : es(" / vacío")), i + 1);
+            if (!pads[i].hasSample() && (firstEmpty == 0 || (firstEmpty - 1 < preferred && i >= preferred && i < preferred + 16))) firstEmpty = i + 1;
         }
         destination.setSelectedId(firstEmpty, juce::dontSendNotification);
     }

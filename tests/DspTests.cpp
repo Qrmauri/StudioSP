@@ -20,6 +20,8 @@
 thread_local bool auditingAudio = false;
 thread_local int audioAllocations = 0, audioDeletes = 0;
 void runMidiTests();
+void runV04Tests();
+void runV05Tests();
 void* operator new(std::size_t bytes) {
     if (auditingAudio) ++audioAllocations;
     if (auto* pointer = std::malloc(bytes ? bytes : 1)) return pointer;
@@ -162,7 +164,7 @@ int runTests() {
         for (int start = 0; start < 100000; start += 127) {
             sequence.beginBlock({true, true, 120, start / 24000.0}, 127, 48000);
             auto verify = [&](int origin, int count) {
-                sequence.process(count, 48000, [](int, int) {}, [&](int offset, unsigned, unsigned) {
+                sequence.process(count, 48000, [](int, int) {}, [&](int offset, uint64_t, uint64_t) {
                     const int expected = (event / 2) * 12000 + (event % 2) * 9000;
                     require(start + origin + offset == expected, "Continuous host sync must emit each swung step exactly once across split blocks");
                     ++event;
@@ -181,25 +183,25 @@ int runTests() {
         sequence.setStep(0, 0, 0, true); sequence.setStep(0, 1, 1, true);
         sequence.setStep(1, 2, 0, true);
         sequence.setSwing(50); sequence.start();
-        std::vector<std::pair<int, unsigned>> hits;
+        std::vector<std::pair<int, uint64_t>> hits;
         int position = 0;
         auto run = [&](int count) {
-            sequence.process(count, 48000, [&](int, int) {}, [&](int offset, unsigned mask, unsigned) {
+            sequence.process(count, 48000, [&](int, int) {}, [&](int offset, uint64_t mask, uint64_t) {
                 hits.emplace_back(position + offset, mask);
             });
             position += count;
         };
         run(777); sequence.requestPattern(1);
         run(95224);
-        require(hits.size() >= 17 && hits[0] == std::pair<int, unsigned>{0, 1}
-            && hits[1] == std::pair<int, unsigned>{9000, 2}, "Swing must delay the second sixteenth at 120 BPM by 3000 samples");
-        require(hits[2].first == 12000 && hits[16] == std::pair<int, unsigned>{96000, 4},
+        require(hits.size() >= 17 && hits[0] == std::pair<int, uint64_t>{0, 1}
+            && hits[1] == std::pair<int, uint64_t>{9000, 2}, "Swing must delay the second sixteenth at 120 BPM by 3000 samples");
+        require(hits[2].first == 12000 && hits[16] == std::pair<int, uint64_t>{96000, 4},
             "Swing must preserve pair duration and switch patterns only at the bar boundary across blocks");
         sequence.stop(); auto previous = hits.size(); run(1000);
         require(hits.size() == previous + 1 && hits.back().second == 0 && sequence.currentStep() == -1,
             "Stopped sequencer must only release the preceding gates");
         sequence.start(); run(1);
-        require(hits.back() == std::pair<int, unsigned>{97001, 4}, "Restart must begin at step one of the requested pattern");
+        require(hits.back() == std::pair<int, uint64_t>{97001, 4}, "Restart must begin at step one of the requested pattern");
         sequence.reset(); const auto state = sequence.snapshot();
         require(state.bpm == 120 && state.swing == 0 && state.rows[0][0] == 0 && !sequence.isPlaying(),
             "Reset must clear patterns and restore tempo and swing");
@@ -253,7 +255,7 @@ int runTests() {
         sequence.setBpm(143); sequence.start();
         int absolute = 0, event = 0;
         for (int block = 0; block < 1500; ++block) {
-            sequence.process(127, 44100, [](int, int) {}, [&](int offset, unsigned, unsigned) {
+            sequence.process(127, 44100, [](int, int) {}, [&](int offset, uint64_t, uint64_t) {
                 const auto expected = static_cast<int>(std::ceil(event * (44100.0 * 15.0 / 143.0) - 1e-7));
                 require(absolute + offset == expected, "Fractional step timing must not accumulate rounding drift");
                 ++event;
@@ -381,7 +383,7 @@ int runTests() {
         const auto unchanged = audio::makePadVariations(source, options, 46);
         require(unchanged[0].pitchSemitones == source.pitchSemitones && unchanged[0].endSample == source.endSample,
                 "Zero intensity must preserve the original settings");
-        std::array<model::PadData, 16> full; full.fill(source);
+        std::array<model::PadData, 64> full; full.fill(source);
         ui::CreativePanel panel; panel.setSize(1048, 700); panel.showVariations(source, 0, full);
         juce::ComboBox* target = nullptr;
         juce::TextButton* save = nullptr;
@@ -931,7 +933,7 @@ int runTests() {
     juce::TextButton* newProject = nullptr;
     for (auto* child : editor->getChildren())
         if (auto* button = dynamic_cast<juce::TextButton*>(child))
-            if (button->getButtonText() == "NEW PROJECT") newProject = button;
+            if (button->getButtonText() == "NUEVO") newProject = button;
     require(newProject != nullptr, "Editor must expose a New Project button");
     auto& defaultLook = juce::LookAndFeel::getDefaultLookAndFeel();
     const bool nativeAlerts = defaultLook.isUsingNativeAlertWindows();
@@ -948,7 +950,7 @@ int runTests() {
     ui::CreativePanel* creative = nullptr;
     ui::SequencerPanel* sequencerPanel = nullptr;
     for (auto* child : editor->getChildren()) if (auto* panel = dynamic_cast<ui::SequencerPanel*>(child)) sequencerPanel = panel;
-    auto* showSequencer = findButton(*editor, "SEQUENCER");
+    auto* showSequencer = findButton(*editor, "SECUENCIADOR");
     require(showSequencer && sequencerPanel, "Editor must expose the sequencer panel");
     showSequencer->onClick();
     require(sequencerPanel->isVisible(), "Sequencer button must open the grid");
@@ -977,6 +979,56 @@ int runTests() {
     require(engine.sequencer.followsHost() && engine.sequencer.isPlaying(), "DAW selector must follow the host transport");
     for (auto* child : sequencerPanel->getChildren()) if (auto* slider = dynamic_cast<juce::Slider*>(child))
         if (slider->getName() == "BPM") require(!slider->isEnabled() && slider->getValue() == 128, "DAW BPM must be shown and manual editing disabled");
+    const auto shot = [&](const juce::String& file) {
+        juce::Image image(juce::Image::RGB, editor->getWidth(), editor->getHeight(), true, juce::SoftwareImageType{});
+        { juce::Graphics graphics(image); editor->paintEntireComponent(graphics, true); }
+        juce::MemoryOutputStream bytes; juce::PNGImageFormat format;
+        require(format.writeImageToStream(image, bytes) && juce::File::getCurrentWorkingDirectory().getChildFile(file)
+            .replaceWithData(bytes.getData(), bytes.getDataSize()), "Editor screenshot must render");
+    };
+    {
+        juce::Slider* master = nullptr; juce::ComboBox* delayTime = nullptr;
+        for (auto* child : editor->getChildren()) {
+            if (child->getName() == "Master") master = dynamic_cast<juce::Slider*>(child);
+            if (child->getName() == "Delay time") delayTime = dynamic_cast<juce::ComboBox*>(child);
+        }
+        require(master && delayTime, "Editor must expose master level and delay time");
+        const float gainBefore = engine.gain.load();
+        master->setValue(50, juce::sendNotificationSync); require(engine.gain.load() == 0.5f, "MASTER must control the output gain");
+        delayTime->setSelectedId(3, juce::sendNotificationSync); require(engine.delayDivision.load() == 2, "The delay selector must reach the engine");
+        engine.gain = gainBefore;
+        ui::PadRowLabel* firstRow = nullptr;
+        for (auto* child : sequencerPanel->getChildren()) if (child->getName() == "Fila pad 1") firstRow = dynamic_cast<ui::PadRowLabel*>(child);
+        require(firstRow && firstRow->sampleName() == "Waveform preview", "Sequencer rows must show the loaded sample");
+        const int previous = dynamic_cast<ui::MainComponent*>(editor.get())->selected;
+        auto* bank2 = findButton(*editor, "BANCO 2"); auto* sampler = dynamic_cast<ui::MainComponent*>(editor.get());
+        require(bank2 != nullptr, "Editor must expose the banks"); bank2->onClick();
+        require(sampler->selected == 16 && firstRow->sampleName().isEmpty(), "Changing bank must switch pads and sequencer rows");
+        lastStep->setToggleState(true, juce::dontSendNotification); lastStep->onClick();
+        require(engine.sequencer.row(3, 31) == 32768 && engine.history(false) && engine.sequencer.row(3, 31) == 0, "The grid must edit the visible bank");
+        firstRow->onPress(true); findButton(*editor, "BANCO 1")->onClick(); firstRow->onPress(false);
+        require(sampler->selected == 0, "Banks must be selectable while a pad is held"); engine.processBlock(output, midi, 0, {true, true, 128, 0});
+        ui::SongStrip* strip = nullptr;
+        for (auto* child : sequencerPanel->getChildren()) if (auto* found = dynamic_cast<ui::SongStrip*>(child)) strip = found;
+        require(strip != nullptr, "The sequencer must expose the song"); findButton(*strip, es("AÑADIR D"))->onClick(); findButton(*strip, "x +")->onClick();
+        findButton(*sequencerPanel, "A")->onClick(); sequencerPanel->isShowing(); engine.sequencer.requestPattern(0); strip->refresh();
+        findButton(*strip, es("AÑADIR A"))->onClick(); findButton(*strip, "<")->onClick();
+        const auto arranged = engine.sequencer.song();
+        require(arranged.length == 2 && arranged.sections[0].pattern == 0 && arranged.sections[1].pattern == 3 && arranged.sections[1].repeats == 2, "Song buttons must add, repeat and reorder sections");
+        engine.sequencer.requestPattern(3); strip->refresh();
+        firstRow->onPress(true); engine.processBlock(output, midi, 0, {true, true, 128, 0});
+        require((engine.activePads.load() & 1u) != 0, "Pressing a sequencer row must play its pad"); firstRow->onPress(false);
+        dynamic_cast<ui::MainComponent*>(editor.get())->selected = previous;
+        // A varied pattern, drawn only for the screenshot and removed through the same history.
+        std::vector<audio::PatternSequencer::Cell> demo;
+        for (int step = 0; step < 16; ++step) demo.push_back({3, step % 4, step, true, audio::PatternSequencer::withVelocity({}, 127 - step * 7)});
+        engine.editSteps(demo); patternD->onClick();
+        editor->setSize(1460, 930); shot("StudioSP-sequencer-velocity.png");
+        findButton(*sequencerPanel, es("VACIAR PATRÓN"))->onClick();
+        require(engine.sequencer.row(3, 15) == 0, "The clear button must empty the selected pattern");
+        require(engine.history(false) && engine.history(false) && engine.sequencer.row(3, 15) == 32768 && engine.sequencer.row(3, 0) == 0,
+            "The editor history must undo sequencer edits");
+    }
     auto* recordMidi = findButton(*sequencerPanel, "REC MIDI"); auto* exportMidi = findButton(*sequencerPanel, "EXPORT MIDI");
     require(recordMidi && exportMidi, "Sequencer must expose live MIDI recording and export");
     recordMidi->onClick(); require(engine.sequencer.isRecording(), "REC MIDI must arm overdub");
@@ -1072,7 +1124,7 @@ int runTests() {
                     "Cancelling New Project must preserve the current project");
             newProject->onClick(); stage = 2;
         } else if (stage == 2 && confirmation) {
-            confirmation->exitModalState(1); stage = 3;
+            confirmation->exitModalState(2); stage = 3; // "No guardar"
         } else if (stage == 3 && editor->isEnabled() && !engine.getPad(0).hasSample()) {
             require(!engine.history(false), "Confirmed New Project must remove old undo history");
             auto* sampler = dynamic_cast<ui::MainComponent*>(editor.get());
@@ -1102,6 +1154,6 @@ int runTests() {
     return 0;
 }
 int main() {
-    try { juce::ScopedJuceInitialiser_GUI gui; runMidiTests(); return runTests(); }
+    try { juce::ScopedJuceInitialiser_GUI gui; runMidiTests(); runV04Tests(); runV05Tests(); return runTests(); }
     catch (const std::exception& error) { std::cerr << "Test exception: " << error.what() << '\n'; return 1; }
 }

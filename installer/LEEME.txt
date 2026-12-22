@@ -10,11 +10,13 @@ Componentes
 Primeros pasos
 1. En AUDIO / MIDI elige tu interfaz y activa la entrada MIDI (standalone).
 2. Arrastra WAV, FLAC o AIFF a un pad; no se incluye un kit de samples.
-3. Abre SEQUENCER para editar A/B/C/D. DAW SYNC sigue el transporte del host;
-   INTERNAL permite tocar sin un DAW. Elige PLAY para arrancar en INTERNAL.
+3. Abre SECUENCIADOR para editar A/B/C/D. DAW SYNC sigue el transporte del host;
+   INTERNO permite tocar sin un DAW. Elige PLAY para arrancar en INTERNO.
 4. REC MIDI graba desde controlador o pads. Quantize 1/16 es opcional.
 5. EXPORT MIDI guarda el patron elegido en un archivo .mid.
-6. SAVE conserva el proyecto, con sus samples, patrones y ajustes.
+6. MODO CANCION encadena patrones; EXPORT WAV crea el audio final.
+   BANCO 1-4 (F1-F4) cambia entre los 64 pads.
+7. GUARDAR conserva el proyecto, con sus samples, patrones y ajustes.
 
 Actualizacion y desinstalacion
 Cierra StudioSP y todos los DAW antes de actualizar o desinstalar.

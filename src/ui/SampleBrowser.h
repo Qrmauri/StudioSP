@@ -1,4 +1,5 @@
 #pragma once
+#include "model/Text.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <vector>
@@ -15,21 +16,21 @@ public:
     std::function<void(const juce::String&)> onError;
     SampleBrowser() {
         for (auto* component : std::initializer_list<juce::Component*>{&folder, &search, &list, &load, &info, &preview, &stopPreview}) addAndMakeVisible(component);
-        folder.setButtonText("ADD SAMPLE FOLDER"); load.setButtonText("LOAD INTO SELECTED PAD");
+        folder.setButtonText(es("AÑADIR CARPETA")); load.setButtonText("CARGAR EN EL PAD ELEGIDO");
         folder.setWantsKeyboardFocus(false); load.setWantsKeyboardFocus(false);
-        search.setTextToShowWhenEmpty("Search name or folder...", juce::Colours::grey);
+        search.setTextToShowWhenEmpty("Buscar por nombre o carpeta...", juce::Colours::grey);
         search.onTextChange = [this] { filter(); };
         list.setModel(this); list.setRowHeight(48);
         list.setColour(juce::ListBox::backgroundColourId, juce::Colour(0xff111416));
         load.onClick = [this] { loadSelected(); }; load.setEnabled(false);
-        preview.setButtonText("PREVIEW"); stopPreview.setButtonText("STOP PREVIEW");
+        preview.setButtonText("ESCUCHAR"); stopPreview.setButtonText("PARAR");
         preview.setWantsKeyboardFocus(false); stopPreview.setWantsKeyboardFocus(false); preview.setEnabled(false);
         preview.onClick = [this] {
             const int row = list.getSelectedRow();
             if (onPreview && row >= 0 && row < getNumRows()) onPreview(visible[static_cast<size_t>(row)]);
         };
         stopPreview.onClick = [this] { if (onStopPreview) onStopPreview(); };
-        info.setText("Add folders containing WAV, FLAC or AIFF.", juce::dontSendNotification);
+        info.setText(es("Añade carpetas con WAV, FLAC o AIFF."), juce::dontSendNotification);
         folder.onClick = [this] {
             chooser = std::make_unique<juce::FileChooser>("Carpeta de samples", juce::File{}, "");
             chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
@@ -57,7 +58,7 @@ public:
     }
     void paint(juce::Graphics& g) override {
         g.setColour(juce::Colour(0xff1c2225)); g.fillRoundedRectangle(getLocalBounds().toFloat(), 10);
-        g.setColour(juce::Colour(0xffbcf468)); g.setFont(14); g.drawText("LOCAL SAMPLES", 12, 8, getWidth() - 24, 28, juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xffbcf468)); g.setFont(14); g.drawText("SAMPLES LOCALES", 12, 8, getWidth() - 24, 28, juce::Justification::centredLeft);
     }
 private:
     juce::TextButton folder, load, preview, stopPreview;
@@ -95,10 +96,10 @@ private:
     void filter() {
         visible = model::searchSamples(files, search.getText());
         list.deselectAllRows(); list.updateContent(); list.repaint(); load.setEnabled(false);
-        info.setText(juce::String(getNumRows()) + " samples / " + juce::String(static_cast<int>(roots.size())) + " folders", juce::dontSendNotification);
+        info.setText(juce::String(getNumRows()) + " samples / " + juce::String(static_cast<int>(roots.size())) + " carpetas", juce::dontSendNotification);
     }
     void scan() {
-        folder.setEnabled(false); info.setText("Scanning subfolders...", juce::dontSendNotification);
+        folder.setEnabled(false); info.setText("Buscando en subcarpetas...", juce::dontSendNotification);
         const auto cancelled = scanCancelled;
         scanJobs().addJob([safe = juce::Component::SafePointer<SampleBrowser>(this), folders = roots, cancelled] {
             auto found = model::scanSampleFolders(folders, [cancelled] { return cancelled->load(); });

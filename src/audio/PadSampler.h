@@ -21,7 +21,7 @@ public:
         data = &pad; position = static_cast<double>(std::clamp<int64_t>(pad.startSample, 0, pad.audioData.getNumSamples()));
         level = std::clamp(velocity, 0.0f, 1.0f);
         ratio = pad.sampleRate / outputRate * std::pow(2.0, pad.pitchSemitones / 12.0);
-        outputSampleRate = outputRate; releasing = false; releaseLevel = 1.0f; looped = false;
+        speed = dsp::SincInterpolator::Speed(ratio); outputSampleRate = outputRate; releasing = false; releaseLevel = 1.0f; looped = false;
         playing = pad.hasSample();
         if (transition || fadeAttack) beginTransition();
     }
@@ -46,7 +46,7 @@ public:
             if (transitionLeft > 0) {
                 if (tail.data) {
                     PadSamplerVoice old;
-                    old.data = tail.data; old.position = tail.position; old.ratio = tail.ratio;
+                    old.data = tail.data; old.position = tail.position; old.ratio = tail.ratio; old.speed = tail.speed;
                     old.outputSampleRate = outputSampleRate; old.level = tail.level;
                     old.releaseLevel = tail.releaseLevel; old.releasing = tail.releasing;
                     old.releaseStep = tail.releaseStep; old.looped = tail.looped; old.playing = true;
@@ -81,13 +81,14 @@ private:
         float level = 1, releaseLevel = 1, releaseStep = 1;
         bool releasing = false, looped = false;
         std::array<float, 2> lastFrame{};
+        dsp::SincInterpolator::Speed speed;
     } tail;
     std::array<float, 2> lastOutput{}, correction{};
     int transitionLeft = 0, transitionLength = 1;
     int silentFrames = 0;
     bool transitionPending = false;
     void retireCurrent() {
-        tail = {data, position, ratio, level, releaseLevel, releaseStep, releasing, looped, lastOutput};
+        tail = {data, position, ratio, level, releaseLevel, releaseStep, releasing, looped, lastOutput, speed};
     }
     void beginTransition() {
         transitionLength = std::max(1, static_cast<int>(std::ceil(outputSampleRate * transitionMs / 1000.0)));
@@ -112,12 +113,14 @@ private:
         const double attack = fadeIn > 0 ? std::clamp((position - static_cast<double>(regionStart)) / fadeIn, 0.0, 1.0) : 1;
         const double endFade = fadeOut > 0 ? std::clamp((static_cast<double>(boundary) - position - ratio) / fadeOut, 0.0, 1.0) : 1;
         const float envelope = static_cast<float>(std::min(attack, endFade)) * releaseLevel;
+        const dsp::SincInterpolator kernel(position - static_cast<double>(regionStart), speed);
+        const bool stereo = data->audioData.getNumChannels() > 1;
+        float value = 0;
         for (int ch = 0; ch < 2; ++ch) {
             const int source = std::min(ch, data->audioData.getNumChannels() - 1);
             const float panGain = ch == 0 ? 1 - std::max(0.0f, data->pan) : 1 + std::min(0.0f, data->pan);
             // Restrict every interpolation tap to the current trim/loop region.
-            const float value = dsp::SincInterpolator::interpolate(data->audioData.getReadPointer(source) + regionStart,
-                boundary - regionStart, position - static_cast<double>(regionStart), ratio);
+            if (ch == 0 || stereo) value = kernel.apply(data->audioData.getReadPointer(source) + regionStart, boundary - regionStart);
             frame[ch] = value * data->volume * level * panGain * envelope;
         }
         position += ratio;
@@ -125,6 +128,7 @@ private:
     }
     const model::PadData* data = nullptr;
     double position = 0, ratio = 1, outputSampleRate = 48000;
+    dsp::SincInterpolator::Speed speed;
     float level = 1, releaseLevel = 1, releaseStep = 1;
     bool playing = false, releasing = false, looped = false;
 };

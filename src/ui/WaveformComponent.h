@@ -1,4 +1,5 @@
 #pragma once
+#include "model/Text.h"
 #include "model/PadData.h"
 #include "WaveformViewport.h"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -26,7 +27,7 @@ public:
         g.setColour(juce::Colour(0xff111416)); g.fillRoundedRectangle(area.toFloat(), 4);
         g.setColour(juce::Colour(0xff8d9a9d)); g.setFont(11);
         g.drawText(juce::String(view.zoomFactor(), 1) + "x", juce::Rectangle<int>{getWidth() - 75, 0, 75, 22}, juce::Justification::centredRight);
-        if (!data.hasSample()) { g.drawText("DROP WAV / FLAC / AIFF", area, juce::Justification::centred); return; }
+        if (!data.hasSample()) { g.drawText("ARRASTRA WAV / FLAC / AIFF", area, juce::Justification::centred); return; }
         const float startX = xAt(data.startSample), endX = xAt(data.endSample);
         {
             juce::Graphics::ScopedSaveState saved(g); g.reduceClipRegion(area);
@@ -78,7 +79,7 @@ public:
 private:
     model::PadData data;
     WaveformViewport view;
-    juce::TextButton zoomIn{"+"}, zoomOut{"-"}, fit{"FIT"}, selection{"SELECTION"};
+    juce::TextButton zoomIn{"+"}, zoomOut{"-"}, fit{"TODO"}, selection{es("SELECCIÓN")};
     bool panning = false, editing = false, startMarker = true;
     float lastX = 0;
     int chopSlices = 0;
